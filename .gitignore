@@ -1,0 +1,9 @@
+dist/
+*.syso
+*.exe
+*.test
+.idea/
+.vscode/
+.cursor/
+*.log
+*.zip
