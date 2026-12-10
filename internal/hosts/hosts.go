@@ -108,7 +108,7 @@ func collectCandidates() map[string][]string {
 	out := make(map[string][]string)
 	var mu sync.Mutex
 	add := func(domain, ip string) {
-		if domain == "" || ip == "" {
+		if domain == "" || ip == "" || isUnstableIP(ip) {
 			return
 		}
 		mu.Lock()
@@ -245,6 +245,29 @@ func requireCritical(mappings []Mapping) error {
 		return fmt.Errorf("关键域名 HTTPS 探测失败: %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// isUnstableIP filters edges that often pass tiny TLS probes but stall real page loads.
+func isUnstableIP(ip string) bool {
+	// Oracle Cloud / transient GitHub edges frequently seen as "假活" in CN networks.
+	prefixes := []string{
+		"57.155.",
+		"152.70.",
+		"129.146.",
+		"129.159.",
+		"130.162.",
+		"132.145.",
+		"138.2.",
+		"141.148.",
+		"150.230.",
+		"158.101.",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(ip, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func fetchRemoteHosts(url string) map[string]string {

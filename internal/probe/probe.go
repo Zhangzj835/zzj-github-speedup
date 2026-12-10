@@ -103,7 +103,8 @@ func HTTPSProbe(ip, serverName string, timeout time.Duration) (time.Duration, er
 	}
 	_ = tlsConn.SetDeadline(deadline)
 
-	req := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: ZZJ-GitHub-Speedup/1.0\r\nConnection: close\r\n\r\n", serverName)
+	// GET a small body so intermittent "假活" IPs that only survive HEAD/handshake fail here.
+	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: ZZJ-GitHub-Speedup/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n", serverName)
 	if _, err := tlsConn.Write([]byte(req)); err != nil {
 		return 0, err
 	}
@@ -121,6 +122,21 @@ func HTTPSProbe(ip, serverName string, timeout time.Duration) (time.Duration, er
 	// 400 often means the IP accepted TLS but is the wrong vhost/edge.
 	if code == 400 || code == 421 || code >= 500 {
 		return 0, fmt.Errorf("bad http status %d", code)
+	}
+	// Drain headers.
+	for {
+		h, err := br.ReadString('\n')
+		if err != nil {
+			return 0, err
+		}
+		if h == "\r\n" || h == "\n" {
+			break
+		}
+	}
+	buf := make([]byte, 8*1024)
+	n, _ := br.Read(buf)
+	if n < 64 && code >= 200 && code < 400 {
+		return 0, fmt.Errorf("response body too small (%d bytes)", n)
 	}
 	return time.Since(start), nil
 }
