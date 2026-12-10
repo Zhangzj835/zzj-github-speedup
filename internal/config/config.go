@@ -7,7 +7,7 @@ const (
 	HostsStart   = "# === ZZJ GitHub Speedup Start ==="
 	HostsEnd     = "# === ZZJ GitHub Speedup End ==="
 	HostsPath    = `C:\Windows\System32\drivers\etc\hosts`
-	ProbeTimeout = 4 * time.Second
+	ProbeTimeout = 5 * time.Second
 	DNSTimeout   = 2500 * time.Millisecond
 	AutoRefresh  = 6 * time.Hour
 	MaxBackups   = 5
@@ -50,12 +50,28 @@ var Domains = []string{
 }
 
 // CriticalDomains must pass HTTPS probe; otherwise accelerate fails instead of writing bad IPs.
+// CDN hosts (raw/assets) are best-effort: Fastly anycast is often flaky on CN links.
 var CriticalDomains = []string{
 	"github.com",
 	"api.github.com",
 	"codeload.github.com",
-	"raw.githubusercontent.com",
-	"github.githubassets.com",
+}
+
+// FastlyIPs are shared edges for *.githubusercontent.com / github.githubassets.com.
+// .133 (raw) is frequently unreachable in CN; .153/.154 are usually healthier.
+var FastlyIPs = []string{
+	"185.199.108.133",
+	"185.199.109.133",
+	"185.199.110.133",
+	"185.199.111.133",
+	"185.199.108.153",
+	"185.199.109.153",
+	"185.199.110.153",
+	"185.199.111.153",
+	"185.199.108.154",
+	"185.199.109.154",
+	"185.199.110.154",
+	"185.199.111.154",
 }
 
 // SeedIPs are known Asia/global edges used when DNS/lists are incomplete.
@@ -82,8 +98,23 @@ var SeedIPs = map[string][]string{
 		"20.205.243.165",
 		"20.27.177.114",
 		"20.205.243.166",
+		"20.6.7.16",
 	},
 	"raw.githubusercontent.com": {
+		"185.199.108.153",
+		"185.199.109.153",
+		"185.199.110.153",
+		"185.199.111.153",
+		"185.199.108.133",
+		"185.199.109.133",
+		"185.199.110.133",
+		"185.199.111.133",
+	},
+	"objects.githubusercontent.com": {
+		"185.199.108.153",
+		"185.199.109.153",
+		"185.199.110.153",
+		"185.199.111.153",
 		"185.199.108.133",
 		"185.199.109.133",
 		"185.199.110.133",
@@ -94,6 +125,10 @@ var SeedIPs = map[string][]string{
 		"185.199.109.154",
 		"185.199.110.154",
 		"185.199.111.154",
+		"185.199.108.153",
+		"185.199.109.153",
+		"185.199.110.153",
+		"185.199.111.153",
 	},
 }
 

@@ -45,7 +45,7 @@ git push github v1.0.3
 
 1. 汇总候选 IP：内置亚洲节点 + GitHub520 公开 hosts（jsDelivr）+ 公共 DNS A 记录
 2. 对每个候选做 **TLS+SNI+HTTP** 实测（不是只测 TCP），淘汰“能连 443 但打不开网页”的假活 IP
-3. 关键域名（github.com / api / assets 等）必须探测成功，否则拒绝写入，避免写坏 hosts
+3. 关键域名（github.com / api / codeload）必须探测成功，否则拒绝写入；raw/assets 等 CDN 为尽力写入（国内 Fastly 常不稳定）
 4. 写入 `C:\Windows\System32\drivers\etc\hosts` 标记块后执行 `ipconfig /flushdns`
 
 ## 浏览器仍打不开？

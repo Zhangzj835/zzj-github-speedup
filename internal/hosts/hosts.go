@@ -162,7 +162,51 @@ func collectCandidates() map[string][]string {
 		}
 		mu.Unlock()
 	}
+
+	// Share Fastly anycast candidates across CDN hostnames — a POP that answers
+	// githubassets may also answer raw/objects when .133 is blackholed.
+	shareFastlyCandidates(out, add)
 	return out
+}
+
+func shareFastlyCandidates(out map[string][]string, add func(domain, ip string)) {
+	pool := make([]string, 0, len(config.FastlyIPs)+16)
+	seen := map[string]struct{}{}
+	addPool := func(ip string) {
+		if ip == "" {
+			return
+		}
+		if _, ok := seen[ip]; ok {
+			return
+		}
+		seen[ip] = struct{}{}
+		pool = append(pool, ip)
+	}
+	for _, ip := range config.FastlyIPs {
+		addPool(ip)
+	}
+	fastlyDomains := make([]string, 0, 16)
+	for domain, ips := range out {
+		if !isFastlyDomain(domain) {
+			continue
+		}
+		fastlyDomains = append(fastlyDomains, domain)
+		for _, ip := range ips {
+			addPool(ip)
+		}
+	}
+	for _, domain := range fastlyDomains {
+		for _, ip := range pool {
+			add(domain, ip)
+		}
+	}
+}
+
+func isFastlyDomain(domain string) bool {
+	if domain == "github.githubassets.com" {
+		return true
+	}
+	return strings.HasSuffix(domain, ".githubusercontent.com") || domain == "githubusercontent.com"
 }
 
 func pickVerified(candidates map[string][]string) []Mapping {
@@ -171,7 +215,7 @@ func pickVerified(candidates map[string][]string) []Mapping {
 		ok bool
 	}
 	ch := make(chan item, len(config.Domains))
-	sem := make(chan struct{}, 6)
+	sem := make(chan struct{}, 4)
 	for _, domain := range config.Domains {
 		sem <- struct{}{}
 		go func(domain string) {

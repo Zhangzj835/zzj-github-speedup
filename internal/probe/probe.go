@@ -34,10 +34,13 @@ func PickBest(domain string, candidates []string) Result {
 	}
 	ch := make(chan hit, len(candidates))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4) // avoid flooding the NIC / middleboxes
 	for _, ip := range candidates {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(ip string) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			rtt, ok := stableProbe(ip, domain)
 			if !ok {
 				return
@@ -62,22 +65,23 @@ func PickBest(domain string, candidates []string) Result {
 	return best
 }
 
-// stableProbe requires 2 successful HTTPS probes and returns the average latency.
+// stableProbe tries up to 2 HTTPS probes; one success is enough (CN links are lossy).
 func stableProbe(ip, domain string) (time.Duration, bool) {
-	var total time.Duration
-	success := 0
-	for i := 0; i < 2; i++ {
-		rtt, err := HTTPSProbe(ip, domain, config.ProbeTimeout)
+	rtt, err := HTTPSProbe(ip, domain, config.ProbeTimeout)
+	if err != nil {
+		rtt, err = HTTPSProbe(ip, domain, config.ProbeTimeout)
 		if err != nil {
-			continue
+			return 0, false
 		}
-		success++
-		total += rtt
+		return rtt, true
 	}
-	if success < 2 {
-		return 0, false
+	// Optional second sample for a stabler RTT when the first hop was quick.
+	if rtt < 1500*time.Millisecond {
+		if rtt2, err2 := HTTPSProbe(ip, domain, config.ProbeTimeout); err2 == nil {
+			return (rtt + rtt2) / 2, true
+		}
 	}
-	return total / time.Duration(success), true
+	return rtt, true
 }
 
 // HTTPSProbe dials ip:443, completes TLS with SNI=serverName, then reads an HTTP response.
@@ -133,9 +137,20 @@ func HTTPSProbe(ip, serverName string, timeout time.Duration) (time.Duration, er
 			break
 		}
 	}
+	// 3xx redirects (e.g. codeload.github.com GET / → 301) often have an empty body;
+	// that is still a valid proof for github.com edges.
+	// But *.githubusercontent.com serving 301→github.com is a classic "假活" wrong edge:
+	// real Fastly nodes return 200/404 with an HTML body for GET /.
+	if code >= 300 && code < 400 {
+		if strings.HasSuffix(serverName, "githubusercontent.com") {
+			return 0, fmt.Errorf("unexpected redirect %d for %s", code, serverName)
+		}
+		return time.Since(start), nil
+	}
 	buf := make([]byte, 8*1024)
 	n, _ := br.Read(buf)
-	if n < 64 && code >= 200 && code < 400 {
+	// Require a non-tiny body for 2xx/404 — catches edges that handshake then stall.
+	if n < 64 && (code == 404 || (code >= 200 && code < 300)) {
 		return 0, fmt.Errorf("response body too small (%d bytes)", n)
 	}
 	return time.Since(start), nil
