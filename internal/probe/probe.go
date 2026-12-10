@@ -1,7 +1,11 @@
 package probe
 
 import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +21,8 @@ type Result struct {
 	Err     string
 }
 
-// PickBest tests TCP/443 for each candidate IP and returns the lowest-latency one.
+// PickBest TLS+SNI probes each candidate and returns the lowest-latency stable IP.
+// TCP-only checks are intentionally avoided: many IPs accept 443 but fail real HTTPS.
 func PickBest(domain string, candidates []string) Result {
 	if len(candidates) == 0 {
 		return Result{Domain: domain, Err: "no candidates"}
@@ -33,8 +38,8 @@ func PickBest(domain string, candidates []string) Result {
 		wg.Add(1)
 		go func(ip string) {
 			defer wg.Done()
-			rtt, err := tcpProbe(ip, 443, config.ProbeTimeout)
-			if err != nil {
+			rtt, ok := stableProbe(ip, domain)
+			if !ok {
 				return
 			}
 			ch <- hit{ip: ip, rtt: rtt}
@@ -57,28 +62,87 @@ func PickBest(domain string, candidates []string) Result {
 	return best
 }
 
-func tcpProbe(ip string, port int, timeout time.Duration) (time.Duration, error) {
-	addr := net.JoinHostPort(ip, itoa(port))
+// stableProbe requires 2 successful HTTPS probes and returns the average latency.
+func stableProbe(ip, domain string) (time.Duration, bool) {
+	var total time.Duration
+	success := 0
+	for i := 0; i < 2; i++ {
+		rtt, err := HTTPSProbe(ip, domain, config.ProbeTimeout)
+		if err != nil {
+			continue
+		}
+		success++
+		total += rtt
+	}
+	if success < 2 {
+		return 0, false
+	}
+	return total / time.Duration(success), true
+}
+
+// HTTPSProbe dials ip:443, completes TLS with SNI=serverName, then reads an HTTP response.
+func HTTPSProbe(ip, serverName string, timeout time.Duration) (time.Duration, error) {
+	dialer := &net.Dialer{Timeout: timeout}
 	start := time.Now()
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+	raw, err := dialer.Dial("tcp", net.JoinHostPort(ip, "443"))
 	if err != nil {
 		return 0, err
 	}
-	rtt := time.Since(start)
-	_ = conn.Close()
-	return rtt, nil
+	defer raw.Close()
+	deadline := time.Now().Add(timeout)
+	_ = raw.SetDeadline(deadline)
+
+	tlsConn := tls.Client(raw, &tls.Config{
+		ServerName:         serverName,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: false,
+		NextProtos:         []string{"http/1.1"},
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		return 0, err
+	}
+	_ = tlsConn.SetDeadline(deadline)
+
+	req := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: ZZJ-GitHub-Speedup/1.0\r\nConnection: close\r\n\r\n", serverName)
+	if _, err := tlsConn.Write([]byte(req)); err != nil {
+		return 0, err
+	}
+
+	br := bufio.NewReader(tlsConn)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+	line = strings.TrimSpace(line)
+	code, ok := parseHTTPStatus(line)
+	if !ok {
+		return 0, fmt.Errorf("non-http response: %q", line)
+	}
+	// 400 often means the IP accepted TLS but is the wrong vhost/edge.
+	if code == 400 || code == 421 || code >= 500 {
+		return 0, fmt.Errorf("bad http status %d", code)
+	}
+	return time.Since(start), nil
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+func parseHTTPStatus(line string) (int, bool) {
+	// HTTP/1.1 200 OK
+	if !strings.HasPrefix(line, "HTTP/") {
+		return 0, false
 	}
-	var b [16]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
+	parts := strings.Split(line, " ")
+	if len(parts) < 2 {
+		return 0, false
 	}
-	return string(b[i:])
+	var code int
+	for _, ch := range parts[1] {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		code = code*10 + int(ch-'0')
+	}
+	if code < 100 || code > 599 {
+		return 0, false
+	}
+	return code, true
 }

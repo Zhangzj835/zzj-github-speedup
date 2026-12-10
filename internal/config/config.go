@@ -7,7 +7,7 @@ const (
 	HostsStart   = "# === ZZJ GitHub Speedup Start ==="
 	HostsEnd     = "# === ZZJ GitHub Speedup End ==="
 	HostsPath    = `C:\Windows\System32\drivers\etc\hosts`
-	ProbeTimeout = 2500 * time.Millisecond
+	ProbeTimeout = 4 * time.Second
 	DNSTimeout   = 2500 * time.Millisecond
 	AutoRefresh  = 6 * time.Hour
 	MaxBackups   = 5
@@ -49,14 +49,65 @@ var Domains = []string{
 	"packages.github.com",
 }
 
+// CriticalDomains must pass HTTPS probe; otherwise accelerate fails instead of writing bad IPs.
+var CriticalDomains = []string{
+	"github.com",
+	"api.github.com",
+	"codeload.github.com",
+	"raw.githubusercontent.com",
+	"github.githubassets.com",
+}
+
+// SeedIPs are known Asia/global edges used when DNS/lists are incomplete.
+var SeedIPs = map[string][]string{
+	"github.com": {
+		"20.205.243.166",
+		"20.27.177.113",
+		"20.200.163.132",
+	},
+	"www.github.com": {
+		"20.205.243.166",
+		"20.27.177.113",
+		"20.200.163.132",
+	},
+	"api.github.com": {
+		"20.205.243.168",
+		"20.27.177.116",
+	},
+	"gist.github.com": {
+		"20.205.243.166",
+		"20.27.177.113",
+	},
+	"codeload.github.com": {
+		"20.205.243.165",
+		"20.27.177.114",
+		"20.205.243.166",
+	},
+	"raw.githubusercontent.com": {
+		"185.199.108.133",
+		"185.199.109.133",
+		"185.199.110.133",
+		"185.199.111.133",
+	},
+	"github.githubassets.com": {
+		"185.199.108.154",
+		"185.199.109.154",
+		"185.199.110.154",
+		"185.199.111.154",
+	},
+}
+
 // DNSServers are public resolvers queried directly (bypass local polluted DNS).
 var DNSServers = []string{
-	"223.5.5.5:53",     // AliDNS
-	"119.29.29.29:53",  // DNSPod
+	"223.5.5.5:53",
+	"119.29.29.29:53",
 	"114.114.114.114:53",
 	"8.8.8.8:53",
 	"1.1.1.1:53",
 }
 
-// FallbackHostsURL is used when direct DNS resolution fails for many domains.
-const FallbackHostsURL = "https://raw.hellogithub.com/hosts"
+// HostsSources provide candidate IP lists. Prefer CDNs that do not depend on github.com.
+var HostsSources = []string{
+	"https://cdn.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts",
+	"https://raw.hellogithub.com/hosts",
+}

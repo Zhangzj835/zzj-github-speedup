@@ -77,7 +77,17 @@ func onReady(icon []byte) {
 				systray.SetTooltip(config.AppName + " — 加速失败: " + err.Error())
 				return
 			}
+			githubIP := ""
+			for _, m := range mappings {
+				if m.Domain == "github.com" {
+					githubIP = m.IP
+					break
+				}
+			}
 			msg := fmt.Sprintf("已加速 %d 条", len(mappings))
+			if githubIP != "" {
+				msg = fmt.Sprintf("已加速 %d 条 | github=%s", len(mappings), githubIP)
+			}
 			mStatus.SetTitle("状态: " + msg)
 			systray.SetTooltip(fmt.Sprintf("%s — %s", config.AppName, msg))
 		}()

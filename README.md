@@ -30,10 +30,16 @@ Windows 托盘小工具：一键加速 GitHub 访问（修改系统 hosts）。
 
 ## 原理
 
-1. 向阿里 / DNSPod / 114 / Google / Cloudflare DNS 直接查询 A 记录（绕过本地污染 DNS）
-2. 对每个候选 IP 探测 `443` 连通性与延迟
-3. 将最优结果写入 `C:\Windows\System32\drivers\etc\hosts` 中由本工具管理的标记块
-4. 执行 `ipconfig /flushdns` 立即生效
+1. 汇总候选 IP：内置亚洲节点 + GitHub520 公开 hosts（jsDelivr）+ 公共 DNS A 记录
+2. 对每个候选做 **TLS+SNI+HTTP** 实测（不是只测 TCP），淘汰“能连 443 但打不开网页”的假活 IP
+3. 关键域名（github.com / api / assets 等）必须探测成功，否则拒绝写入，避免写坏 hosts
+4. 写入 `C:\Windows\System32\drivers\etc\hosts` 标记块后执行 `ipconfig /flushdns`
+
+## 浏览器仍打不开？
+
+1. 关闭浏览器的 **安全 DNS / DNS over HTTPS**（Chrome/Edge：设置 → 隐私和安全 → 安全 → 使用安全 DNS → 关闭），否则会绕过系统 hosts  
+2. 托盘右键 **立即加速** 重新测速（只写入 HTTPS 实测通过的 IP）  
+3. 仍异常时可 **恢复 hosts** 后重试，或命令行运行：`GitHubSpeedup.exe -once`
 
 标记块示例：
 

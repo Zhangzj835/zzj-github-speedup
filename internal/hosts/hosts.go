@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zzj/github-speedup/internal/config"
@@ -26,26 +27,26 @@ type Mapping struct {
 
 // Status describes whether our managed block is present.
 type Status struct {
-	Active   bool
-	Count    int
-	Updated  time.Time
-	Message  string
+	Active  bool
+	Count   int
+	Updated time.Time
+	Message string
 }
 
-// Accelerate resolves domains, picks fastest IPs, and writes the managed hosts block.
+// Accelerate collects candidates, HTTPS-probes them, and writes only verified mappings.
 func Accelerate() ([]Mapping, error) {
-	mappings, err := resolveAll()
-	if err != nil || len(mappings) == 0 {
-		fallback, ferr := fetchFallback()
-		if ferr != nil {
-			if err != nil {
-				return nil, fmt.Errorf("resolve failed: %v; fallback failed: %v", err, ferr)
-			}
-			return nil, fmt.Errorf("no mappings; fallback failed: %v", ferr)
-		}
-		mappings = fallback
-	}
+	candidates := collectCandidates()
+	mappings := pickVerified(candidates)
 
+	// Keep www.github.com aligned with github.com when possible.
+	mappings = ensureWWW(mappings)
+
+	if err := requireCritical(mappings); err != nil {
+		return nil, err
+	}
+	if len(mappings) == 0 {
+		return nil, fmt.Errorf("no HTTPS-verified github hosts")
+	}
 	if err := writeBlock(mappings); err != nil {
 		return nil, err
 	}
@@ -103,23 +104,79 @@ func FlushDNS() error {
 	return cmd.Run()
 }
 
-func resolveAll() ([]Mapping, error) {
+func collectCandidates() map[string][]string {
+	out := make(map[string][]string)
+	var mu sync.Mutex
+	add := func(domain, ip string) {
+		if domain == "" || ip == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, existing := range out[domain] {
+			if existing == ip {
+				return
+			}
+		}
+		out[domain] = append(out[domain], ip)
+	}
+
+	// 1) Built-in seeds (reliable Asia edges).
+	for domain, ips := range config.SeedIPs {
+		for _, ip := range ips {
+			add(domain, ip)
+		}
+	}
+
+	// 2) Remote curated hosts lists (prefer CDN that does not need github.com).
+	for _, url := range config.HostsSources {
+		for domain, ip := range fetchRemoteHosts(url) {
+			add(domain, ip)
+		}
+	}
+
+	// 3) Direct public DNS A records.
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, domain := range config.Domains {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(domain string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ips, err := dns.ResolveA(domain)
+			if err != nil {
+				return
+			}
+			for _, ip := range ips {
+				add(domain, ip)
+			}
+		}(domain)
+	}
+	wg.Wait()
+
+	for _, domain := range config.Domains {
+		mu.Lock()
+		if _, ok := out[domain]; !ok {
+			out[domain] = nil
+		}
+		mu.Unlock()
+	}
+	return out
+}
+
+func pickVerified(candidates map[string][]string) []Mapping {
 	type item struct {
 		m  Mapping
 		ok bool
 	}
 	ch := make(chan item, len(config.Domains))
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, 6)
 	for _, domain := range config.Domains {
 		sem <- struct{}{}
 		go func(domain string) {
 			defer func() { <-sem }()
-			ips, err := dns.ResolveA(domain)
-			if err != nil || len(ips) == 0 {
-				ch <- item{}
-				return
-			}
-			best := probe.PickBest(domain, ips)
+			best := probe.PickBest(domain, candidates[domain])
 			if !best.OK {
 				ch <- item{}
 				return
@@ -138,33 +195,79 @@ func resolveAll() ([]Mapping, error) {
 	sort.Slice(mappings, func(i, j int) bool {
 		return mappings[i].Domain < mappings[j].Domain
 	})
-	if len(mappings) == 0 {
-		return nil, fmt.Errorf("no reachable github hosts")
-	}
-	return mappings, nil
+	return mappings
 }
 
-func fetchFallback() ([]Mapping, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(config.FallbackHostsURL)
-	if err != nil {
-		return nil, err
+func ensureWWW(mappings []Mapping) []Mapping {
+	var githubIP string
+	var githubLatency time.Duration
+	hasWWW := false
+	for _, m := range mappings {
+		if m.Domain == "github.com" {
+			githubIP = m.IP
+			githubLatency = m.Latency
+		}
+		if m.Domain == "www.github.com" {
+			hasWWW = true
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fallback http %d", resp.StatusCode)
+	if githubIP == "" {
+		return mappings
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	if !hasWWW {
+		mappings = append(mappings, Mapping{Domain: "www.github.com", IP: githubIP, Latency: githubLatency})
+		sort.Slice(mappings, func(i, j int) bool {
+			return mappings[i].Domain < mappings[j].Domain
+		})
+		return mappings
 	}
+	for i := range mappings {
+		if mappings[i].Domain == "www.github.com" {
+			mappings[i].IP = githubIP
+			mappings[i].Latency = githubLatency
+		}
+	}
+	return mappings
+}
 
+func requireCritical(mappings []Mapping) error {
+	have := make(map[string]string, len(mappings))
+	for _, m := range mappings {
+		have[m.Domain] = m.IP
+	}
+	var missing []string
+	for _, d := range config.CriticalDomains {
+		if _, ok := have[d]; !ok {
+			missing = append(missing, d)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("关键域名 HTTPS 探测失败: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func fetchRemoteHosts(url string) map[string]string {
 	wanted := make(map[string]struct{}, len(config.Domains))
 	for _, d := range config.Domains {
 		wanted[d] = struct{}{}
 	}
 
-	var mappings []Mapping
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil
+	}
+
+	out := make(map[string]string)
 	scanner := bufio.NewScanner(strings.NewReader(string(body)))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -179,15 +282,12 @@ func fetchFallback() ([]Mapping, error) {
 		if _, ok := wanted[domain]; !ok {
 			continue
 		}
-		mappings = append(mappings, Mapping{Domain: domain, IP: ip})
+		// Keep first IP from list; probing will decide the winner with other candidates.
+		if _, exists := out[domain]; !exists {
+			out[domain] = ip
+		}
 	}
-	if len(mappings) == 0 {
-		return nil, fmt.Errorf("fallback contained no matching domains")
-	}
-	sort.Slice(mappings, func(i, j int) bool {
-		return mappings[i].Domain < mappings[j].Domain
-	})
-	return mappings, nil
+	return out
 }
 
 func writeBlock(mappings []Mapping) error {
@@ -206,7 +306,7 @@ func writeBlock(mappings []Mapping) error {
 	b.WriteString(base)
 	b.WriteString(config.HostsStart)
 	b.WriteString("\r\n")
-	b.WriteString(fmt.Sprintf("# Updated: %s\r\n", time.Now().Format("2006-01-02 15:04:05")))
+	b.WriteString(fmt.Sprintf("# Updated: %s (HTTPS verified)\r\n", time.Now().Format("2006-01-02 15:04:05")))
 	for _, m := range mappings {
 		if m.Latency > 0 {
 			b.WriteString(fmt.Sprintf("%-16s %s  # %dms\r\n", m.IP, m.Domain, m.Latency.Milliseconds()))
@@ -228,7 +328,6 @@ func removeBlock(content string) string {
 			break
 		}
 		end += len(config.HostsEnd)
-		// also strip trailing newlines after end marker
 		for end < len(content) && (content[end] == '\n' || content[end] == '\r') {
 			end++
 		}
