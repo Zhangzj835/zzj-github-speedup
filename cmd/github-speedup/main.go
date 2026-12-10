@@ -11,7 +11,15 @@ import (
 	"github.com/zzj/github-speedup/internal/hosts"
 )
 
+// Set by CI via -ldflags "-X main.version=..."
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "-v" || os.Args[1] == "--version" || os.Args[1] == "version") {
+		fmt.Printf("%s %s\n", config.AppName, version)
+		return
+	}
+
 	elevated, err := admin.EnsureElevated()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: 需要管理员权限修改 hosts: %v\n", config.AppName, err)
@@ -29,7 +37,7 @@ func main() {
 }
 
 func runOnce() {
-	fmt.Println(config.AppName, "- 正在测速并写入 hosts...")
+	fmt.Printf("%s %s - 正在测速并写入 hosts...\n", config.AppName, version)
 	mappings, err := hosts.Accelerate()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加速失败: %v\n", err)

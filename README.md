@@ -28,6 +28,19 @@ Windows 托盘小工具：一键加速 GitHub 访问（修改系统 hosts）。
 
 产物：`dist\GitHubSpeedup.exe`（单文件，无控制台窗口）。
 
+## 自动发布
+
+推送形如 `v*` 的 tag 后，GitHub Actions 会自动：
+
+1. 在 `windows-latest` 上编译带图标/清单的 `GitHubSpeedup.exe`
+2. 打包 zip
+3. 创建 GitHub Release 并挂上 `GitHubSpeedup.exe` 与 zip
+
+```powershell
+git tag -a v1.0.3 -m "v1.0.3"
+git push github v1.0.3
+```
+
 ## 原理
 
 1. 汇总候选 IP：内置亚洲节点 + GitHub520 公开 hosts（jsDelivr）+ 公共 DNS A 记录

@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          Write-Host "Tag: $tag"
+
+          Write-Host "==> Generate icon"
+          go run ./cmd/genicon .
+
+          Write-Host "==> Download modules"
+          go mod download
+
+          Write-Host "==> Install goversioninfo"
+          go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
+
+          $syso = Join-Path $pwd "cmd\github-speedup\resource.syso"
+          if (Test-Path $syso) { Remove-Item $syso -Force }
+
+          Write-Host "==> Embed Windows resources"
+          & "$(go env GOPATH)\bin\goversioninfo.exe" `
+            -icon "assets/icon.ico" `
+            -manifest "assets/app.manifest" `
+            -o $syso `
+            versioninfo.json
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exe = "dist\GitHubSpeedup.exe"
+
+          Write-Host "==> Build $exe"
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$tag" `
+            -o $exe ./cmd/github-speedup
+
+          if (-not (Test-Path $exe)) {
+            throw "build failed: $exe not found"
+          }
+
+          $zip = "dist\GitHubSpeedup-$tag-windows-amd64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $exe, README.md -DestinationPath $zip -Force
+
+          Get-Item $exe, $zip | Format-Table Name, Length, LastWriteTime
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/GitHubSpeedup.exe
+            dist/GitHubSpeedup-${{ github.ref_name }}-windows-amd64.zip
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
